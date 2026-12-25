@@ -1,3 +1,5 @@
 pytest>=8
 pytest-asyncio
 pytest-homeassistant-custom-component
+# Match the version Home Assistant pins; newer releases break the test plugin.
+habluetooth==7.1.2
