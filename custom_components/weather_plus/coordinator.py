@@ -282,7 +282,9 @@ class WeatherPlusCoordinator(DataUpdateCoordinator[ForecastStats]):
         temp_states = history.get(self.mower_temperature_entity, [])
 
         readings = _build_mower_readings(precip_states, temp_states)
-        moisture = compute_moisture_balance(readings, DEFAULT_DRYING_RATES)
+        moisture = compute_moisture_balance(
+            _add_drying_steps(readings, temp_states, now), DEFAULT_DRYING_RATES
+        )
         is_wet = moisture > 0
 
         predicted_ready: datetime | None = None
@@ -562,6 +564,19 @@ def _to_fahrenheit(value: float, unit: str | None) -> float:
     return TemperatureConverter.convert(value, unit, UnitOfTemperature.FAHRENHEIT)
 
 
+def _temperature_history(temp_states: list[State]) -> list[tuple[datetime, float]]:
+    """Numeric temperature samples in °F, oldest first."""
+    history: list[tuple[datetime, float]] = []
+    for s in temp_states:
+        value = _parse_state(s.state)
+        if value is None:
+            continue
+        unit = s.attributes.get("unit_of_measurement") if s.attributes else None
+        history.append((s.last_changed, _to_fahrenheit(value, unit)))
+    history.sort(key=lambda x: x[0])
+    return history
+
+
 def _build_mower_readings(
     precip_states: list[State],
     temp_states: list[State],
@@ -572,14 +587,7 @@ def _build_mower_readings(
     reading at-or-before its timestamp. Readings before the first temp sample
     are dropped — there is no temperature to apply drying with.
     """
-    temp_history: list[tuple[datetime, float]] = []
-    for s in temp_states:
-        value = _parse_state(s.state)
-        if value is None:
-            continue
-        unit = s.attributes.get("unit_of_measurement") if s.attributes else None
-        temp_history.append((s.last_changed, _to_fahrenheit(value, unit)))
-    temp_history.sort(key=lambda x: x[0])
+    temp_history = _temperature_history(temp_states)
 
     readings: list[MowerReading] = []
     temp_idx = -1
@@ -600,6 +608,37 @@ def _build_mower_readings(
             )
         )
     return readings
+
+
+def _add_drying_steps(
+    readings: list[MowerReading],
+    temp_states: list[State],
+    now: datetime,
+) -> list[MowerReading]:
+    """Add a reading at each temperature change and at ``now``.
+
+    The gauge reports nothing once rain stops, so precip events alone would
+    apply no drying until the total resets at midnight.
+    """
+    if not readings:
+        return []
+    steps = [
+        (when, temp)
+        for when, temp in _temperature_history(temp_states)
+        if readings[0].recorded_at < when < now
+    ]
+    out: list[MowerReading] = []
+    step_idx = 0
+    for i, reading in enumerate(readings):
+        out.append(reading)
+        end = readings[i + 1].recorded_at if i + 1 < len(readings) else now
+        temp = reading.temperature_f
+        while step_idx < len(steps) and steps[step_idx][0] < end:
+            when, temp = steps[step_idx]
+            out.append(MowerReading(when, temp, reading.precip_today_mm))
+            step_idx += 1
+    out.append(MowerReading(now, temp, readings[-1].precip_today_mm))
+    return out
 
 
 def _to_mower_forecast(

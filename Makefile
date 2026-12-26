@@ -1,6 +1,6 @@
-PYTHON ?= $(shell command -v python3.13 2>/dev/null || echo $(HOME)/.local/bin/python3.13)
+PYTHON ?= python3.15
 VENV := .venv
-PIP := $(VENV)/bin/pip
+PIP := $(VENV)/bin/python -m pip
 PYTEST := $(VENV)/bin/pytest
 RUFF := $(VENV)/bin/ruff
 HASS := $(VENV)/bin/hass
@@ -8,15 +8,20 @@ HASS := $(VENV)/bin/hass
 DEV_CONFIG := .dev-config
 INTEGRATION := custom_components/weather_plus
 
-.PHONY: help install test lint format build run clean
+.PHONY: help install test lint format build run clean FORCE
 
 .DEFAULT_GOAL := build
 
 help: ## Show this help
 	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-10s\033[0m %s\n", $$1, $$2}'
 
+# Reinstall when the venv's pip is missing or broken
+ifneq ($(shell $(PIP) --version >/dev/null 2>&1 && echo ok),ok)
+$(VENV)/.deps: FORCE
+endif
+
 $(VENV)/.deps: requirements_test.txt
-	@test -d $(VENV) || $(PYTHON) -m venv $(VENV)
+	@$(PIP) --version >/dev/null 2>&1 || $(PYTHON) -m venv --clear $(VENV)
 	@$(PIP) install --quiet --upgrade pip
 	@$(PIP) install --quiet -r requirements_test.txt ruff
 	@touch $@

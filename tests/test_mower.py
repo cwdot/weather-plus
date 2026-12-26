@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
+import pytest
+from homeassistant.core import State
+
+from custom_components.weather_plus.coordinator import _add_drying_steps, _build_mower_readings
 from custom_components.weather_plus.mower import (
     DryingRate,
     MowerForecastPoint,
@@ -181,3 +185,42 @@ class TestDryingRateForTemp:
     def test_hot_range(self):
         assert drying_rate_for_temp(85, TEST_RATES) == 2.0
         assert drying_rate_for_temp(100, TEST_RATES) == 2.0
+
+
+class TestDryingAfterRainStops:
+    """The gauge goes quiet after rain; drying must continue up to now."""
+
+    _start = datetime(2026, 12, 23, 6, 0, tzinfo=UTC)
+
+    def _state(self, entity_id: str, hours: float, value: float, unit: str) -> State:
+        when = self._start + timedelta(hours=hours)
+        return State(
+            entity_id,
+            str(value),
+            {"unit_of_measurement": unit},
+            last_changed=when,
+            last_updated=when,
+        )
+
+    def _moisture(
+        self, rain: list[tuple[float, float]], temps: list[tuple[float, float]], now_hours: float
+    ) -> float:
+        rain_states = [self._state("sensor.rain", h, mm, "mm") for h, mm in rain]
+        temp_states = [self._state("sensor.temp", h, f, "°F") for h, f in temps]
+        readings = _build_mower_readings(rain_states, temp_states)
+        now = self._start + timedelta(hours=now_hours)
+        return compute_moisture_balance(_add_drying_steps(readings, temp_states, now), TEST_RATES)
+
+    @pytest.mark.parametrize(("now_hours", "want"), [(1, 5.0), (3, 3.0), (6, 0.0), (10, 0.0)])
+    def test_dries_without_new_rain_events(self, now_hours: float, want: float):
+        # 6mm by +1h (5mm left after that hour), then the gauge is silent
+        got = self._moisture([(0, 0), (1, 6)], [(0, 60)], now_hours)
+        assert got == pytest.approx(want)
+
+    def test_each_hour_dries_at_its_own_temperature(self):
+        # 5mm left at +1h: 2h at 60°F dries 2mm, then 2h below freezing dries nothing
+        got = self._moisture([(0, 0), (1, 6)], [(0, 60), (3, 60.1), (3.001, 30)], 5)
+        assert got == pytest.approx(3.0, abs=0.01)
+
+    def test_no_readings(self):
+        assert _add_drying_steps([], [], self._start) == []
